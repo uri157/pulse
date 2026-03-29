@@ -1,0 +1,35 @@
+{
+  "strategy_name": "ema_cross",
+  "strategy_paths": [
+    "/absolute/path/to/strategy/package/src"
+  ],
+  "run": {
+    "base_url": "http://localhost:3001",
+    "ws_url": "ws://localhost:3001",
+    "session_id": "replace-session-uuid",
+    "symbol": "BTCUSDT",
+    "stream_mode": "kline",
+    "interval": "1m",
+    "api_key": "replace-api-key",
+    "api_secret": "replace-api-secret",
+    "bot_id_hint": "pulse-ema",
+    "auto_start_session": true,
+    "stop_on_session_end": true,
+    "health_host": "127.0.0.1",
+    "health_port": 9109,
+    "queue_maxsize": 4096,
+    "pending_poll_seconds": 1.0,
+    "session_poll_seconds": 4.0
+  },
+  "platform": {
+    "enabled": true,
+    "ingest_path": "/api/v1/live/telemetry",
+    "publish_interval_seconds": 2.0,
+    "timeout_seconds": 8.0
+  },
+  "strategy": {
+    "fast_period": 40,
+    "slow_period": 200,
+    "quantity": 0.001
+  }
+}
