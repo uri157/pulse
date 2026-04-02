@@ -3,25 +3,30 @@
   "strategy_paths": [
     "/absolute/path/to/strategy/package/src"
   ],
+  "credentials": {
+    "provider": "local_encrypted_file",
+    "venue": "chronos_simulator",
+    "passphrase_env": "PULSE_LAUNCHER_KEYRING_PASSPHRASE"
+  },
   "run": {
     "base_url": "http://localhost:3001",
     "ws_url": "ws://localhost:3001",
-    "session_id": "replace-session-uuid",
     "symbol": "BTCUSDT",
     "stream_mode": "kline",
     "interval": "1m",
     "api_key": "replace-api-key",
     "api_secret": "replace-api-secret",
-    "bot_id_hint": "pulse-ema",
-    "auto_start_session": true,
-    "stop_on_session_end": true,
     "health_host": "127.0.0.1",
     "health_port": 9109,
     "queue_maxsize": 4096,
+    "queue_offer_timeout_seconds": 0.25,
     "pending_poll_seconds": 1.0,
-    "session_poll_seconds": 4.0
+    "recv_window_ms": 5000
   },
-  "platform": {
+  "broker": {
+    "adapter": "chronos_simulator"
+  },
+  "chronos": {
     "enabled": true,
     "ingest_path": "/api/v1/live/telemetry",
     "publish_interval_seconds": 2.0,

@@ -14,7 +14,6 @@ pip install -r requirements.txt
 ```bash
 python -m pulse bootstrap-bot \
   --base-url http://localhost:3001 \
-  --session-id <SESSION_ID> \
   --label pulse-ema-01
 ```
 
@@ -44,10 +43,10 @@ python -m pulse run --config config.local.json
 python -m pulse run \
   --base-url http://localhost:3001 \
   --ws-url ws://localhost:3001 \
-  --session-id <SESSION_ID> \
   --symbol BTCUSDT \
   --api-key <API_KEY> \
   --api-secret <API_SECRET> \
+  --broker-adapter chronos_simulator \
   --strategy-name ema_cross \
   --strategy-path /absolute/path/to/strategy/package/src \
   --strategy-param fast_period=40 \
@@ -55,9 +54,8 @@ python -m pulse run \
   --strategy-param quantity=0.001 \
   --stream-mode kline \
   --interval 1m \
-  --platform-enabled \
-  --platform-ingest-path /api/v1/live/telemetry \
-  --auto-start-session
+  --chronos-enabled \
+  --chronos-ingest-path /api/v1/live/telemetry
 ```
 
 ### List available built-in strategies
@@ -67,6 +65,12 @@ python -m pulse strategies
 ```
 
 This prints built-ins and their default config schema.
+
+### List available broker adapters
+
+```bash
+python -m pulse adapters
+```
 
 ## Health and metrics
 
@@ -87,9 +91,13 @@ curl -s http://127.0.0.1:9109/metrics | head -n 60
 
 - v1 targets `exchange-simulator` first.
 - Trading calls are signed against `/api/v3/*` using `X-MBX-APIKEY`.
-- WS source is `/ws?sessionId=...&streams=...`.
+- WS source is `/ws?...` and is authenticated with `X-MBX-APIKEY` + signed query.
+- Session routing on `run` is automatic via API key binding in Chronos (no `run.session_id` input in Pulse runtime).
+- `credentials.*` can be carried in config for launcher-driven credential selection (multi-venue). Pulse runtime still executes with resolved `run.api_key` + `run.api_secret`.
 - Stream mode can be `kline` or `aggTrade`.
-- Standard plane remains open: `/metrics` works independently of platform integration.
-- Platform plane is optional: enable with `platform.enabled=true` (or `--platform-enabled`) to publish telemetry snapshots to `/api/v1/live/telemetry`.
+- Broker adapter is selected via `broker.adapter` (or `--broker-adapter`).
+- Standard plane remains open: `/metrics` works independently of Chronos integration.
+- Chronos plane is optional: enable with `chronos.enabled=true` (or `--chronos-enabled`) to publish telemetry snapshots to `/api/v1/live/telemetry`.
+- Legacy `platform.*` config and `--platform-*` flags remain accepted as aliases.
 - `strategy_name` accepts built-ins (`ema_cross`, `buy_and_hold`) or external `<module>:<factory_or_class>`.
 - Use `strategy_paths` in config (or `--strategy-path` flags) so Pulse can import external strategy code from explicit directories.
