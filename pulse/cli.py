@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import signal
 import sys
 from dataclasses import asdict
@@ -11,31 +12,67 @@ from pathlib import Path
 from typing import Any
 
 from pulse.adapters.exchange_simulator import ExchangeSimulatorAdapter, SimulatorAdapterConfig
+from pulse.adapters.registry import build_broker_adapter, build_telemetry_sink, list_broker_specs
 from pulse.config import (
     AppConfig,
+    BrokerConfig,
+    ChronosConfig,
     ConfigError,
-    PlatformConfig,
+    LoggingConfig,
     RunConfig,
     load_json_config,
 )
 from pulse.core.engine import RuntimeEngine
 from pulse.core.telemetry import RuntimeTelemetry
+from pulse.core.validation import validate_runtime_config
 from pulse.strategies.base import StrategyConfigError
 from pulse.strategies.catalog import build_strategy, list_builtins
 
 
-def _build_logger(verbose: bool) -> logging.Logger:
+def _parse_log_level(raw: str) -> int:
+    normalized = str(raw or "INFO").strip().upper()
+    level = getattr(logging, normalized, None)
+    if isinstance(level, int):
+        return level
+    return logging.INFO
+
+
+def _build_logger(verbose: bool, logging_cfg: LoggingConfig) -> logging.Logger:
     logger = logging.getLogger("pulse")
-    logger.setLevel(logging.DEBUG if verbose else logging.INFO)
-    handler = logging.StreamHandler()
-    handler.setLevel(logging.DEBUG if verbose else logging.INFO)
+    desired_level = logging.DEBUG if verbose else _parse_log_level(logging_cfg.level)
+    logger.setLevel(desired_level)
+
     formatter = logging.Formatter(
         fmt="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
     )
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.DEBUG if verbose else logging.INFO)
     handler.setFormatter(formatter)
     logger.handlers.clear()
     logger.addHandler(handler)
+
+    if logging_cfg.enabled:
+        logs_dir = Path(logging_cfg.directory).expanduser()
+        try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ConfigError(f"cannot create logging.directory '{logs_dir}': {exc}") from exc
+
+        log_path = logs_dir / logging_cfg.file_name
+        try:
+            file_handler = RotatingFileHandler(
+                filename=log_path,
+                maxBytes=max(1, int(logging_cfg.max_bytes)),
+                backupCount=max(1, int(logging_cfg.backup_count)),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            raise ConfigError(f"cannot initialize log file '{log_path}': {exc}") from exc
+        file_handler.setLevel(_parse_log_level(logging_cfg.level))
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+
     logger.propagate = False
     return logger
 
@@ -116,7 +153,7 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
         cfg = load_json_config(args.config)
     else:
         missing: list[str] = []
-        for key in ("base_url", "ws_url", "session_id", "symbol", "api_key", "api_secret"):
+        for key in ("base_url", "ws_url", "symbol", "api_key", "api_secret"):
             if not getattr(args, key, None):
                 missing.append(key)
         if missing:
@@ -128,7 +165,6 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
             run=RunConfig(
                 base_url=args.base_url,
                 ws_url=args.ws_url,
-                session_id=args.session_id,
                 symbol=args.symbol,
                 stream_mode=args.stream_mode or "kline",
                 interval=args.interval or "1m",
@@ -140,22 +176,22 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
                 queue_maxsize=args.queue_maxsize or 4096,
                 queue_offer_timeout_seconds=args.queue_offer_timeout_seconds or 0.25,
                 pending_poll_seconds=args.pending_poll_seconds or 1.0,
-                session_poll_seconds=args.session_poll_seconds or 4.0,
-                auto_start_session=args.auto_start_session,
-                stop_on_session_end=not args.no_stop_on_session_end,
                 health_host=args.health_host or "127.0.0.1",
                 health_port=args.health_port or 9109,
-                bot_id_hint=args.bot_id_hint,
-                ),
+            ),
             strategy_name=args.strategy_name or "ema_cross",
             strategy={},
             strategy_paths=strategy_path_overrides,
-            platform=PlatformConfig(
-                enabled=bool(args.platform_enabled),
-                ingest_path=args.platform_ingest_path or "/api/v1/live/telemetry",
-                publish_interval_seconds=args.platform_publish_interval_seconds or 2.0,
-                timeout_seconds=args.platform_timeout_seconds or 8.0,
+            broker=BrokerConfig(
+                adapter=args.broker_adapter or "chronos_simulator",
             ),
+            chronos=ChronosConfig(
+                enabled=bool(args.chronos_enabled or args.platform_enabled),
+                ingest_path=args.chronos_ingest_path or args.platform_ingest_path or "/api/v1/live/telemetry",
+                publish_interval_seconds=args.chronos_publish_interval_seconds or args.platform_publish_interval_seconds or 2.0,
+                timeout_seconds=args.chronos_timeout_seconds or args.platform_timeout_seconds or 8.0,
+            ),
+            logging=LoggingConfig(),
         )
 
     overrides: dict[str, Any] = {}
@@ -163,12 +199,6 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
         overrides["api_key"] = args.api_key
     if args.api_secret:
         overrides["api_secret"] = args.api_secret
-    if args.bot_id_hint:
-        overrides["bot_id_hint"] = args.bot_id_hint
-    if args.auto_start_session:
-        overrides["auto_start_session"] = True
-    if args.no_stop_on_session_end:
-        overrides["stop_on_session_end"] = False
     if args.stream_mode:
         overrides["stream_mode"] = args.stream_mode
     if args.interval:
@@ -177,8 +207,6 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
         overrides["base_url"] = args.base_url
     if args.ws_url:
         overrides["ws_url"] = args.ws_url
-    if args.session_id:
-        overrides["session_id"] = args.session_id
     if args.symbol:
         overrides["symbol"] = args.symbol
     if args.recv_window_ms is not None:
@@ -193,8 +221,6 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
         overrides["queue_offer_timeout_seconds"] = args.queue_offer_timeout_seconds
     if args.pending_poll_seconds is not None:
         overrides["pending_poll_seconds"] = args.pending_poll_seconds
-    if args.session_poll_seconds is not None:
-        overrides["session_poll_seconds"] = args.session_poll_seconds
     if args.health_host:
         overrides["health_host"] = args.health_host
     if args.health_port is not None:
@@ -202,6 +228,9 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
 
     for field_name, field_value in overrides.items():
         setattr(cfg.run, field_name, field_value)
+
+    if args.broker_adapter:
+        cfg.broker.adapter = str(args.broker_adapter).strip().lower()
 
     if args.strategy_name:
         cfg.strategy_name = args.strategy_name
@@ -214,14 +243,38 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
         merged_paths.extend(strategy_path_overrides)
         cfg.strategy_paths = merged_paths
 
-    if args.platform_enabled:
-        cfg.platform.enabled = True
-    if args.platform_ingest_path:
-        cfg.platform.ingest_path = args.platform_ingest_path
-    if args.platform_publish_interval_seconds is not None:
-        cfg.platform.publish_interval_seconds = args.platform_publish_interval_seconds
-    if args.platform_timeout_seconds is not None:
-        cfg.platform.timeout_seconds = args.platform_timeout_seconds
+    if args.platform_enabled or args.chronos_enabled:
+        cfg.chronos.enabled = True
+    ingest_path = args.chronos_ingest_path or args.platform_ingest_path
+    if ingest_path:
+        cfg.chronos.ingest_path = ingest_path
+    publish_interval = (
+        args.chronos_publish_interval_seconds
+        if args.chronos_publish_interval_seconds is not None
+        else args.platform_publish_interval_seconds
+    )
+    if publish_interval is not None:
+        cfg.chronos.publish_interval_seconds = publish_interval
+    timeout_seconds = (
+        args.chronos_timeout_seconds
+        if args.chronos_timeout_seconds is not None
+        else args.platform_timeout_seconds
+    )
+    if timeout_seconds is not None:
+        cfg.chronos.timeout_seconds = timeout_seconds
+
+    if args.persist_logs:
+        cfg.logging.enabled = True
+    if args.logs_dir:
+        cfg.logging.directory = str(args.logs_dir).strip()
+    if args.logs_file_name:
+        cfg.logging.file_name = str(args.logs_file_name).strip()
+    if args.logs_max_bytes is not None:
+        cfg.logging.max_bytes = max(1, int(args.logs_max_bytes))
+    if args.logs_backup_count is not None:
+        cfg.logging.backup_count = max(1, int(args.logs_backup_count))
+    if args.logs_level:
+        cfg.logging.level = str(args.logs_level).strip().upper()
 
     cfg.strategy = dict(cfg.strategy or {})
     cfg.strategy_paths = _normalize_strategy_paths(cfg.strategy_paths or [])
@@ -234,23 +287,13 @@ def _run_config_from_args(args: argparse.Namespace) -> AppConfig:
 
 async def _run_command(args: argparse.Namespace) -> int:
     cfg = _run_config_from_args(args)
-    logger = _build_logger(args.verbose)
+    logger = _build_logger(args.verbose, cfg.logging)
     telemetry = RuntimeTelemetry()
     _apply_strategy_paths(cfg.strategy_paths, logger)
 
-    adapter = ExchangeSimulatorAdapter(
-        SimulatorAdapterConfig(
-            base_url=cfg.run.base_url,
-            ws_url=cfg.run.ws_url,
-            session_id=cfg.run.session_id,
-            symbol=cfg.run.symbol,
-            stream_mode=cfg.run.stream_mode,
-            interval=cfg.run.interval,
-            api_key=cfg.run.api_key,
-            api_secret=cfg.run.api_secret,
-            recv_window_ms=cfg.run.recv_window_ms,
-        )
-    )
+    broker = build_broker_adapter(cfg)
+    validate_runtime_config(cfg.run, broker.capabilities, chronos_enabled=cfg.chronos.enabled)
+    telemetry_sink = build_telemetry_sink(cfg, broker)
 
     strategy = _strategy_from_config(
         cfg.strategy_name,
@@ -260,10 +303,10 @@ async def _run_command(args: argparse.Namespace) -> int:
     )
 
     engine = RuntimeEngine(
-        adapter=adapter,
+        broker=broker,
         strategy=strategy,
         run_cfg=cfg.run,
-        platform_cfg=cfg.platform,
+        telemetry_sink=telemetry_sink,
         telemetry=telemetry,
         logger=logger,
     )
@@ -277,8 +320,8 @@ async def _run_command(args: argparse.Namespace) -> int:
             pass
 
     logger.info(
-        "starting pulse runtime session=%s symbol=%s stream=%s strategy=%s",
-        cfg.run.session_id,
+        "starting pulse runtime broker=%s symbol=%s stream=%s strategy=%s",
+        broker.capabilities.adapter_id,
         cfg.run.symbol,
         cfg.run.stream_mode,
         cfg.strategy_name,
@@ -286,6 +329,15 @@ async def _run_command(args: argparse.Namespace) -> int:
     if cfg.strategy_paths:
         logger.info("strategy_paths=%s", json.dumps(cfg.strategy_paths, ensure_ascii=True))
     logger.info("runtime config: %s", json.dumps(asdict(cfg.run)))
+    if cfg.logging.enabled:
+        logger.info(
+            "file logging: enabled directory=%s file=%s max_bytes=%s backup_count=%s level=%s",
+            cfg.logging.directory,
+            cfg.logging.file_name,
+            cfg.logging.max_bytes,
+            cfg.logging.backup_count,
+            cfg.logging.level,
+        )
 
     await engine.run()
     logger.info("pulse runtime stopped")
@@ -293,12 +345,11 @@ async def _run_command(args: argparse.Namespace) -> int:
 
 
 async def _bootstrap_bot_command(args: argparse.Namespace) -> int:
-    logger = _build_logger(args.verbose)
+    logger = _build_logger(args.verbose, LoggingConfig())
     adapter = ExchangeSimulatorAdapter(
         SimulatorAdapterConfig(
             base_url=args.base_url,
             ws_url=args.ws_url or args.base_url,
-            session_id=args.session_id,
             symbol=args.symbol or "BTCUSDT",
             stream_mode="kline",
             interval="1m",
@@ -311,15 +362,13 @@ async def _bootstrap_bot_command(args: argparse.Namespace) -> int:
     bot = await adapter.bootstrap_bot(
         label=args.label,
         description=args.description,
-        bind_session_id=args.session_id,
     )
 
     bot_id = str(bot.get("botId") or bot.get("apiKey") or "")
     if bot_id:
         await adapter.enable_bot(bot_id)
-        await adapter.bind_bot(bot_id, args.session_id)
 
-    logger.info("bot bootstrapped and bound")
+    logger.info("bot bootstrapped and enabled")
     print(json.dumps(bot, indent=2, ensure_ascii=True))
     return 0
 
@@ -338,6 +387,26 @@ async def _strategies_command(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _adapters_command(args: argparse.Namespace) -> int:
+    brokers: list[dict[str, Any]] = []
+    for spec in list_broker_specs():
+        brokers.append(
+            {
+                "adapter_id": spec.adapter_id,
+                "display_name": spec.display_name,
+                "capabilities": {
+                    "supported_stream_modes": list(spec.capabilities.supported_stream_modes),
+                    "supports_order_execution": spec.capabilities.supports_order_execution,
+                    "supports_account_queries": spec.capabilities.supports_account_queries,
+                    "supports_signed_ws": spec.capabilities.supports_signed_ws,
+                    "supports_chronos_telemetry_ingest": spec.capabilities.supports_chronos_telemetry_ingest,
+                },
+            }
+        )
+    print(json.dumps({"brokers": brokers}, indent=2, ensure_ascii=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pulse",
@@ -351,11 +420,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--config", help="JSON config file")
     run.add_argument("--base-url", help="HTTP base URL, ex: http://localhost:3001")
     run.add_argument("--ws-url", help="WS base URL, ex: ws://localhost:3001")
-    run.add_argument("--session-id", help="session UUID")
     run.add_argument("--symbol", help="symbol, ex BTCUSDT")
     run.add_argument("--api-key", help="bot api key")
     run.add_argument("--api-secret", help="bot api secret")
-    run.add_argument("--bot-id-hint", help="label for logs/metrics")
+    run.add_argument(
+        "--broker-adapter",
+        default=None,
+        help="broker adapter id (default: chronos_simulator)",
+    )
     run.add_argument(
         "--strategy-name",
         default=None,
@@ -408,25 +480,34 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--queue-maxsize", type=int, default=None)
     run.add_argument("--queue-offer-timeout-seconds", type=float, default=None)
     run.add_argument("--pending-poll-seconds", type=float, default=None)
-    run.add_argument("--session-poll-seconds", type=float, default=None)
-    run.add_argument("--auto-start-session", action="store_true")
-    run.add_argument("--no-stop-on-session-end", action="store_true")
     run.add_argument("--health-host", default=None)
     run.add_argument("--health-port", type=int, default=None)
+    run.add_argument("--persist-logs", action="store_true")
+    run.add_argument("--logs-dir", default=None)
+    run.add_argument("--logs-file-name", default=None)
+    run.add_argument("--logs-max-bytes", type=int, default=None)
+    run.add_argument("--logs-backup-count", type=int, default=None)
+    run.add_argument("--logs-level", default=None)
+    # Chronos control-plane (preferred naming)
+    run.add_argument("--chronos-enabled", action="store_true")
+    run.add_argument("--chronos-ingest-path", default=None)
+    run.add_argument("--chronos-publish-interval-seconds", type=float, default=None)
+    run.add_argument("--chronos-timeout-seconds", type=float, default=None)
+    # Backward-compatible aliases
     run.add_argument("--platform-enabled", action="store_true")
     run.add_argument("--platform-ingest-path", default=None)
     run.add_argument("--platform-publish-interval-seconds", type=float, default=None)
     run.add_argument("--platform-timeout-seconds", type=float, default=None)
 
-    bootstrap = sub.add_parser("bootstrap-bot", help="create and bind bot credentials")
+    bootstrap = sub.add_parser("bootstrap-bot", help="create bot credentials")
     bootstrap.add_argument("--base-url", required=True)
     bootstrap.add_argument("--ws-url", help="optional ws url")
-    bootstrap.add_argument("--session-id", required=True)
     bootstrap.add_argument("--label", required=True)
     bootstrap.add_argument("--description")
     bootstrap.add_argument("--symbol", help="only for default metadata")
 
     sub.add_parser("strategies", help="list built-in strategies and default configs")
+    sub.add_parser("adapters", help="list available broker adapters and capabilities")
 
     return parser
 
@@ -438,6 +519,8 @@ async def _async_main(args: argparse.Namespace) -> int:
         return await _bootstrap_bot_command(args)
     if args.command == "strategies":
         return await _strategies_command(args)
+    if args.command == "adapters":
+        return await _adapters_command(args)
     raise ConfigError(f"unknown command {args.command}")
 
 

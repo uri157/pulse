@@ -6,6 +6,7 @@
   "credentials": {
     "provider": "local_encrypted_file",
     "venue": "chronos_simulator",
+    "save_to_keyring": true,
     "passphrase_env": "PULSE_LAUNCHER_KEYRING_PASSPHRASE"
   },
   "run": {
@@ -31,6 +32,14 @@
     "ingest_path": "/api/v1/live/telemetry",
     "publish_interval_seconds": 2.0,
     "timeout_seconds": 8.0
+  },
+  "logging": {
+    "enabled": false,
+    "directory": "./logs",
+    "file_name": "pulse-runtime.log",
+    "max_bytes": 10485760,
+    "backup_count": 8,
+    "level": "INFO"
   },
   "strategy": {
     "fast_period": 40,

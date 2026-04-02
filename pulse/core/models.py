@@ -48,7 +48,6 @@ class OrderUpdate:
 
 @dataclass(slots=True)
 class RuntimeContext:
-    session_id: str
     bot_id: str
     symbol: str
     interval: str

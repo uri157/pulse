@@ -153,6 +153,7 @@ class EmaCrossStrategy(Strategy):
     def on_order_update(self, update: OrderUpdate, ctx: RuntimeContext) -> list[OrderCommand]:
         status = update.status.upper()
         side = update.side.upper()
+        executed_qty = float(update.executed_qty or 0.0)
 
         self.pending_order_id = update.order_id if not update.is_terminal else None
 
@@ -167,6 +168,10 @@ class EmaCrossStrategy(Strategy):
             self.pending_order_id = None
             self.pending_client_id = None
         elif status in {"CANCELED", "REJECTED", "EXPIRED"}:
+            # Keep strategy state aligned when a SELL terminates with no execution.
+            # This avoids repeated SELL spam after an inventory mismatch (for example dust).
+            if side == "SELL" and executed_qty <= 0.0:
+                self.in_position = False
             self.pending_order_id = None
             self.pending_client_id = None
 

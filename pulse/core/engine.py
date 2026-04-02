@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import random
 import time
@@ -8,12 +9,19 @@ from dataclasses import dataclass
 
 import websockets
 
-from pulse.adapters.exchange_simulator import AdapterError, ExchangeSimulatorAdapter
-from pulse.config import PlatformConfig, RunConfig
+from pulse.config import RunConfig
 from pulse.core.health import HealthServer
 from pulse.core.models import MarketEvent, OrderCommand, OrderUpdate, RuntimeContext
+from pulse.core.ports import BrokerPort, TelemetrySinkPort
 from pulse.core.telemetry import RuntimeTelemetry
 from pulse.strategies.base import Strategy
+
+_WS_CONNECT_PARAMS = inspect.signature(websockets.connect).parameters
+_WS_HEADERS_ARG: str | None = (
+    "extra_headers"
+    if "extra_headers" in _WS_CONNECT_PARAMS
+    else ("additional_headers" if "additional_headers" in _WS_CONNECT_PARAMS else None)
+)
 
 
 @dataclass(slots=True)
@@ -26,17 +34,17 @@ class RuntimeEngine:
     def __init__(
         self,
         *,
-        adapter: ExchangeSimulatorAdapter,
+        broker: BrokerPort,
         strategy: Strategy,
         run_cfg: RunConfig,
-        platform_cfg: PlatformConfig,
+        telemetry_sink: TelemetrySinkPort | None,
         telemetry: RuntimeTelemetry,
         logger: logging.Logger,
     ) -> None:
-        self.adapter = adapter
+        self.broker = broker
         self.strategy = strategy
         self.cfg = run_cfg
-        self.platform_cfg = platform_cfg
+        self.telemetry_sink = telemetry_sink
         self.telemetry = telemetry
         self.log = logger
         self.queue: asyncio.Queue[_QueuedEvent] = asyncio.Queue(maxsize=max(1, self.cfg.queue_maxsize))
@@ -46,29 +54,64 @@ class RuntimeEngine:
         self._platform_prev_processed_total: float | None = None
         self._platform_prev_sent_ms: int | None = None
         self.ctx = RuntimeContext(
-            session_id=self.cfg.session_id,
-            bot_id=self.cfg.bot_id_hint or self.cfg.api_key,
+            bot_id=self.cfg.api_key,
             symbol=self.cfg.symbol,
             interval=self.cfg.interval,
             stream_mode=self.cfg.stream_mode,
         )
 
     async def run(self) -> None:
-        self.telemetry.set_label("session_id", self.cfg.session_id)
         self.telemetry.set_label("symbol", self.cfg.symbol)
         self.telemetry.set_label("stream_mode", self.cfg.stream_mode)
         self.telemetry.set_label("bot_id", self.ctx.bot_id)
+        self.telemetry.set_label("broker_adapter", self.broker.capabilities.adapter_id)
 
-        self._health_server = HealthServer(self.cfg.health_host, self.cfg.health_port, self.telemetry)
-        self._health_server.start()
+        requested_health_port = max(0, int(self.cfg.health_port))
+        health_server: HealthServer | None = None
+        try:
+            health_server = HealthServer(
+                self.cfg.health_host,
+                requested_health_port,
+                self.telemetry,
+            )
+        except OSError as exc:
+            if requested_health_port > 0:
+                self.log.warning(
+                    "health server port %s unavailable (%s), retrying with ephemeral port",
+                    requested_health_port,
+                    exc,
+                )
+                try:
+                    health_server = HealthServer(self.cfg.health_host, 0, self.telemetry)
+                except OSError as fallback_exc:
+                    self.log.warning(
+                        "health server disabled: could not bind host=%s port=0 (%s)",
+                        self.cfg.health_host,
+                        fallback_exc,
+                    )
+            else:
+                self.log.warning(
+                    "health server disabled: could not bind host=%s port=%s (%s)",
+                    self.cfg.health_host,
+                    requested_health_port,
+                    exc,
+                )
+
+        self._health_server = health_server
+        if self._health_server is not None:
+            self._health_server.start()
 
         self.telemetry.set_health("starting", "booting", ready=False)
-        self.log.info("health server listening on http://%s:%s", self.cfg.health_host, self.cfg.health_port)
+        if self._health_server is not None:
+            self.log.info(
+                "health server listening on http://%s:%s",
+                self._health_server.bound_host,
+                self._health_server.bound_port,
+            )
+        else:
+            self.log.warning("health server not started")
 
         try:
-            if self.cfg.auto_start_session:
-                await self._ensure_session_running()
-
             startup_commands = self.strategy.on_start(self.ctx)
             await self._execute_commands(startup_commands)
 
@@ -76,14 +119,13 @@ class RuntimeEngine:
 
             ws_task = asyncio.create_task(self._ws_producer_loop(), name="ws-producer")
             poll_task = asyncio.create_task(self._pending_orders_loop(), name="pending-orders")
-            watch_task = asyncio.create_task(self._session_watch_loop(), name="session-watch")
-            tasks = [ws_task, poll_task, watch_task]
-            if self.platform_cfg.enabled:
-                platform_task = asyncio.create_task(
-                    self._platform_publish_loop(),
-                    name="platform-publish",
+            tasks = [ws_task, poll_task]
+            if self.telemetry_sink is not None:
+                telemetry_task = asyncio.create_task(
+                    self._telemetry_sink_loop(),
+                    name="telemetry-sink-publish",
                 )
-                tasks.append(platform_task)
+                tasks.append(telemetry_task)
 
             try:
                 await self._consume_events_loop()
@@ -100,17 +142,6 @@ class RuntimeEngine:
                 self.log.exception("strategy on_stop failed")
             if self._health_server:
                 self._health_server.stop()
-
-    async def _ensure_session_running(self) -> None:
-        session = await self.adapter.get_session(self.cfg.session_id)
-        status = str(session.get("status", "")).lower()
-        if status == "running":
-            self.log.info("session %s already running", self.cfg.session_id)
-            return
-        if status == "ended":
-            self.log.info("session %s is ended; restarting from beginning", self.cfg.session_id)
-        await self.adapter.start_session(self.cfg.session_id)
-        self.log.info("session %s started", self.cfg.session_id)
 
     async def _consume_events_loop(self) -> None:
         while not self.stop_event.is_set():
@@ -153,7 +184,7 @@ class RuntimeEngine:
 
             cmd = work.pop(0)
             try:
-                update = await self.adapter.place_order(cmd)
+                update = await self.broker.place_order(cmd)
                 self.telemetry.inc("pulse_orders_submitted_total")
                 self.log.info(
                     "order submitted side=%s symbol=%s qty=%s order_id=%s status=%s",
@@ -163,7 +194,7 @@ class RuntimeEngine:
                     update.order_id,
                     update.status,
                 )
-            except AdapterError as exc:
+            except Exception as exc:
                 self.telemetry.inc("pulse_orders_errors_total")
                 self.telemetry.set_health("degraded", f"order submit error: {exc}", ready=True)
                 self.log.error("order submit failed: %s", exc)
@@ -174,6 +205,14 @@ class RuntimeEngine:
                 work.extend(follow_up)
 
     def _apply_order_update(self, update: OrderUpdate) -> list[OrderCommand]:
+        status = update.status.upper()
+        if status == "CANCELED":
+            self.telemetry.inc("pulse_orders_canceled_total")
+        elif status == "REJECTED":
+            self.telemetry.inc("pulse_orders_rejected_total")
+        elif status == "EXPIRED":
+            self.telemetry.inc("pulse_orders_expired_total")
+
         if update.is_terminal:
             self.pending_orders.pop(update.order_id, None)
         else:
@@ -201,8 +240,8 @@ class RuntimeEngine:
                 prev_status = str(row.get("status", "")).upper()
 
                 try:
-                    update = await self.adapter.get_order(symbol, order_id=order_id)
-                except AdapterError as exc:
+                    update = await self.broker.get_order(symbol, order_id=order_id)
+                except Exception as exc:
                     self.telemetry.inc("pulse_orders_errors_total")
                     self.log.warning("pending order poll failed order_id=%s err=%s", order_id, exc)
                     continue
@@ -218,48 +257,26 @@ class RuntimeEngine:
                     follow_up = self._apply_order_update(update)
                     await self._execute_commands(follow_up)
 
-    async def _session_watch_loop(self) -> None:
-        if not self.cfg.stop_on_session_end:
-            return
-
-        while not self.stop_event.is_set():
-            await asyncio.sleep(max(1.0, self.cfg.session_poll_seconds))
-            try:
-                session = await self.adapter.get_session(self.cfg.session_id)
-            except AdapterError as exc:
-                self.telemetry.set_health("degraded", f"session poll failed: {exc}", ready=True)
-                self.log.warning("session poll failed: %s", exc)
-                continue
-
-            status_raw = str(session.get("status", ""))
-            status = status_raw.lower()
-            if status == "running":
-                self.telemetry.set_health("healthy", "running", ready=True)
-            elif status == "paused":
-                self.telemetry.set_health("degraded", "session paused", ready=True)
-            elif status == "created":
-                self.telemetry.set_health("degraded", "session created (not started)", ready=True)
-            elif status == "ended":
-                self.telemetry.set_health("healthy", "session ended", ready=True)
-                self.log.info("session ended; stopping pulse runtime")
-                self.stop_event.set()
-                return
-            else:
-                self.telemetry.set_health("degraded", f"unknown session status {status_raw}", ready=True)
-
     async def _ws_producer_loop(self) -> None:
-        endpoint = self.adapter.build_ws_endpoint()
+        endpoint = self.broker.build_ws_endpoint()
+        ws_headers = self.broker.build_ws_headers()
         self.log.info("ws endpoint: %s", endpoint)
 
         reconnect_wait = 1.0
         while not self.stop_event.is_set():
             try:
+                connect_kwargs: dict[str, object] = {
+                    "ping_interval": 20,
+                    "ping_timeout": 20,
+                    "close_timeout": 10,
+                    "max_queue": 2048,
+                }
+                if _WS_HEADERS_ARG and ws_headers:
+                    connect_kwargs[_WS_HEADERS_ARG] = ws_headers
+
                 async with websockets.connect(
                     endpoint,
-                    ping_interval=20,
-                    ping_timeout=20,
-                    close_timeout=10,
-                    max_queue=2048,
+                    **connect_kwargs,
                 ) as ws:
                     self.telemetry.set_connected(True)
                     reconnect_wait = 1.0
@@ -273,7 +290,7 @@ class RuntimeEngine:
                         if not isinstance(raw, str):
                             continue
 
-                        event = self.adapter.parse_ws_payload(raw)
+                        event = self.broker.parse_ws_payload(raw)
                         if event is None:
                             continue
 
@@ -307,15 +324,16 @@ class RuntimeEngine:
             finally:
                 self.telemetry.set_connected(False)
 
-    async def _platform_publish_loop(self) -> None:
-        interval = max(0.5, self.platform_cfg.publish_interval_seconds)
-        path = self.platform_cfg.ingest_path.strip() or "/api/v1/live/telemetry"
-        timeout = max(1.0, self.platform_cfg.timeout_seconds)
+    async def _telemetry_sink_loop(self) -> None:
+        sink = self.telemetry_sink
+        if sink is None:
+            return
+
+        interval = max(0.5, sink.publish_interval_seconds)
         self.log.info(
-            "platform telemetry enabled path=%s interval=%.2fs timeout=%.2fs",
-            path,
+            "telemetry sink enabled sink=%s interval=%.2fs",
+            sink.sink_id,
             interval,
-            timeout,
         )
 
         while not self.stop_event.is_set():
@@ -349,9 +367,9 @@ class RuntimeEngine:
             }
 
             try:
-                await self.adapter.post_live_telemetry(path, payload, timeout=timeout)
-            except AdapterError as exc:
-                self.log.warning("platform telemetry publish failed: %s", exc)
+                await sink.publish(payload)
+            except Exception as exc:
+                self.log.warning("telemetry sink publish failed sink=%s err=%s", sink.sink_id, exc)
 
             try:
                 await asyncio.wait_for(self.stop_event.wait(), timeout=interval)

@@ -53,11 +53,23 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
+class _ThreadingHealthHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 class HealthServer:
     def __init__(self, host: str, port: int, telemetry: RuntimeTelemetry) -> None:
-        self._server = ThreadingHTTPServer((host, port), _Handler)
+        self._server = _ThreadingHealthHTTPServer((host, port), _Handler)
         _Handler.telemetry = telemetry
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def bound_host(self) -> str:
+        return str(self._server.server_address[0])
+
+    @property
+    def bound_port(self) -> int:
+        return int(self._server.server_address[1])
 
     def start(self) -> None:
         self._thread.start()

@@ -10,7 +10,6 @@ from typing import Any
 class RunConfig:
     base_url: str
     ws_url: str
-    session_id: str
     symbol: str
     stream_mode: str = "kline"
     interval: str = "1m"
@@ -22,20 +21,31 @@ class RunConfig:
     queue_maxsize: int = 4096
     queue_offer_timeout_seconds: float = 0.25
     pending_poll_seconds: float = 1.0
-    session_poll_seconds: float = 4.0
-    auto_start_session: bool = False
-    stop_on_session_end: bool = True
     health_host: str = "127.0.0.1"
     health_port: int = 9109
-    bot_id_hint: str | None = None
 
 
 @dataclass
-class PlatformConfig:
+class BrokerConfig:
+    adapter: str = "chronos_simulator"
+
+
+@dataclass
+class ChronosConfig:
     enabled: bool = False
     ingest_path: str = "/api/v1/live/telemetry"
     publish_interval_seconds: float = 2.0
     timeout_seconds: float = 8.0
+
+
+@dataclass
+class LoggingConfig:
+    enabled: bool = False
+    directory: str = "./logs"
+    file_name: str = "pulse-runtime.log"
+    max_bytes: int = 10 * 1024 * 1024
+    backup_count: int = 8
+    level: str = "INFO"
 
 
 @dataclass
@@ -44,7 +54,14 @@ class AppConfig:
     strategy_name: str
     strategy: dict[str, Any]
     strategy_paths: list[str]
-    platform: PlatformConfig
+    broker: BrokerConfig
+    chronos: ChronosConfig
+    logging: LoggingConfig
+
+    @property
+    def platform(self) -> ChronosConfig:
+        # Backward-compatible alias for older call sites.
+        return self.chronos
 
 
 class ConfigError(RuntimeError):
@@ -90,14 +107,30 @@ def load_json_config(path: str | Path) -> AppConfig:
     strategy_paths_payload = payload.get("strategy_paths", [])
     if not isinstance(strategy_paths_payload, list):
         raise ConfigError("config.strategy_paths must be an array of strings")
+    broker_payload = payload.get("broker", {})
+    if not isinstance(broker_payload, dict):
+        raise ConfigError("config.broker must be an object")
+    chronos_payload = payload.get("chronos")
+    if chronos_payload is not None and not isinstance(chronos_payload, dict):
+        raise ConfigError("config.chronos must be an object")
+
     platform_payload = payload.get("platform", {})
     if not isinstance(platform_payload, dict):
         raise ConfigError("config.platform must be an object")
+    logging_payload = payload.get("logging", {})
+    if logging_payload is None:
+        logging_payload = {}
+    if not isinstance(logging_payload, dict):
+        raise ConfigError("config.logging must be an object")
+
+    # Backward-compatible alias:
+    # - prefer "chronos" (new naming)
+    # - fallback to "platform" (legacy naming)
+    integration_payload = chronos_payload if chronos_payload is not None else platform_payload
 
     run = RunConfig(
         base_url=_require_str(run_payload, "base_url"),
         ws_url=_require_str(run_payload, "ws_url"),
-        session_id=_require_str(run_payload, "session_id"),
         symbol=_require_str(run_payload, "symbol"),
         stream_mode=str(run_payload.get("stream_mode", "kline")),
         interval=str(run_payload.get("interval", "1m")),
@@ -109,16 +142,8 @@ def load_json_config(path: str | Path) -> AppConfig:
         queue_maxsize=_coerce_int(run_payload, "queue_maxsize", 4096),
         queue_offer_timeout_seconds=_coerce_float(run_payload, "queue_offer_timeout_seconds", 0.25),
         pending_poll_seconds=_coerce_float(run_payload, "pending_poll_seconds", 1.0),
-        session_poll_seconds=_coerce_float(run_payload, "session_poll_seconds", 4.0),
-        auto_start_session=bool(run_payload.get("auto_start_session", False)),
-        stop_on_session_end=bool(run_payload.get("stop_on_session_end", True)),
         health_host=str(run_payload.get("health_host", "127.0.0.1")),
         health_port=_coerce_int(run_payload, "health_port", 9109),
-        bot_id_hint=(
-            str(run_payload["bot_id_hint"]).strip()
-            if run_payload.get("bot_id_hint")
-            else None
-        ),
     )
 
     strategy_name = str(payload.get("strategy_name", "ema_cross")).strip() or "ema_cross"
@@ -130,11 +155,25 @@ def load_json_config(path: str | Path) -> AppConfig:
                 f"config.strategy_paths[{idx}] must be a non-empty string"
             )
         strategy_paths.append(raw_value.strip())
-    platform = PlatformConfig(
-        enabled=bool(platform_payload.get("enabled", False)),
-        ingest_path=str(platform_payload.get("ingest_path", "/api/v1/live/telemetry")),
-        publish_interval_seconds=_coerce_float(platform_payload, "publish_interval_seconds", 2.0),
-        timeout_seconds=_coerce_float(platform_payload, "timeout_seconds", 8.0),
+    broker_adapter = str(broker_payload.get("adapter", "chronos_simulator")).strip().lower()
+    if not broker_adapter:
+        raise ConfigError("config.broker.adapter must be a non-empty string")
+
+    chronos = ChronosConfig(
+        enabled=bool(integration_payload.get("enabled", False)),
+        ingest_path=str(integration_payload.get("ingest_path", "/api/v1/live/telemetry")),
+        publish_interval_seconds=_coerce_float(integration_payload, "publish_interval_seconds", 2.0),
+        timeout_seconds=_coerce_float(integration_payload, "timeout_seconds", 8.0),
+    )
+
+    logging = LoggingConfig(
+        enabled=bool(logging_payload.get("enabled", False)),
+        directory=str(logging_payload.get("directory", "./logs")).strip() or "./logs",
+        file_name=str(logging_payload.get("file_name", "pulse-runtime.log")).strip()
+        or "pulse-runtime.log",
+        max_bytes=max(1, _coerce_int(logging_payload, "max_bytes", 10 * 1024 * 1024)),
+        backup_count=max(1, _coerce_int(logging_payload, "backup_count", 8)),
+        level=str(logging_payload.get("level", "INFO")).strip().upper() or "INFO",
     )
 
     return AppConfig(
@@ -142,5 +181,7 @@ def load_json_config(path: str | Path) -> AppConfig:
         strategy_name=strategy_name,
         strategy=strategy,
         strategy_paths=strategy_paths,
-        platform=platform,
+        broker=BrokerConfig(adapter=broker_adapter),
+        chronos=chronos,
+        logging=logging,
     )

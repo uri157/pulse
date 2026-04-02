@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pulse.core.models import EventKind, MarketEvent, OrderCommand, OrderUpdate
+from pulse.core.ports import BrokerCapabilities
 
 
 class AdapterError(RuntimeError):
@@ -24,7 +25,6 @@ class AdapterError(RuntimeError):
 class SimulatorAdapterConfig:
     base_url: str
     ws_url: str
-    session_id: str
     symbol: str
     stream_mode: str
     interval: str
@@ -34,8 +34,22 @@ class SimulatorAdapterConfig:
 
 
 class ExchangeSimulatorAdapter:
+    CAPABILITIES = BrokerCapabilities(
+        adapter_id="chronos_simulator",
+        display_name="Chronos Simulator",
+        supported_stream_modes=("kline", "aggTrade"),
+        supports_order_execution=True,
+        supports_account_queries=True,
+        supports_signed_ws=True,
+        supports_chronos_telemetry_ingest=True,
+    )
+
     def __init__(self, cfg: SimulatorAdapterConfig) -> None:
         self.cfg = cfg
+
+    @property
+    def capabilities(self) -> BrokerCapabilities:
+        return self.CAPABILITIES
 
     @staticmethod
     def _now_ms() -> int:
@@ -134,12 +148,16 @@ class ExchangeSimulatorAdapter:
             retries=retries,
         )
 
-    async def get_session(self, session_id: str | None = None) -> dict[str, Any]:
-        sid = session_id or self.cfg.session_id
+    async def get_session(self, session_id: str) -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise AdapterError("session_id is required")
         return await asyncio.to_thread(self._http_request, "GET", f"/api/v1/sessions/{sid}")
 
-    async def start_session(self, session_id: str | None = None) -> dict[str, Any]:
-        sid = session_id or self.cfg.session_id
+    async def start_session(self, session_id: str) -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise AdapterError("session_id is required")
         return await asyncio.to_thread(self._http_request, "POST", f"/api/v1/sessions/{sid}/start")
 
     async def place_order(self, command: OrderCommand) -> OrderUpdate:
@@ -279,13 +297,13 @@ class ExchangeSimulatorAdapter:
         return f"kline@{self.cfg.interval}:{symbol}"
 
     def build_ws_endpoint(self) -> str:
-        params = urllib.parse.urlencode(
-            {
-                "sessionId": self.cfg.session_id,
-                "streams": self.build_stream_name(),
-            }
-        )
-        return f"{self.cfg.ws_url.rstrip('/')}/ws?{params}"
+        params: list[tuple[str, Any]] = [("streams", self.build_stream_name())]
+        params.append(("timestamp", self._now_ms()))
+        params.append(("recvWindow", self.cfg.recv_window_ms))
+        return f"{self.cfg.ws_url.rstrip('/')}/ws?{self._sign_query(params)}"
+
+    def build_ws_headers(self) -> dict[str, str]:
+        return {"X-MBX-APIKEY": self.cfg.api_key}
 
     def parse_ws_payload(self, message: str) -> MarketEvent | None:
         try:
