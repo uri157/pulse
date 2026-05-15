@@ -46,6 +46,13 @@ class ExchangeSimulatorAdapter:
 
     def __init__(self, cfg: SimulatorAdapterConfig) -> None:
         self.cfg = cfg
+        self._latest_seen_tick_id: int = 0
+        self._next_seq: int = 1
+        self._flow_state: str = "NORMAL"
+        self._flow_reason: str | None = None
+        self._flow_paused: bool = False
+        self._session_speed: float | None = None
+        self._controller_data_state: str | None = None
 
     @property
     def capabilities(self) -> BrokerCapabilities:
@@ -161,11 +168,19 @@ class ExchangeSimulatorAdapter:
         return await asyncio.to_thread(self._http_request, "POST", f"/api/v1/sessions/{sid}/start")
 
     async def place_order(self, command: OrderCommand) -> OrderUpdate:
+        if self._flow_paused:
+            raise AdapterError(
+                f"session is paused by flow control ({self._flow_reason or 'PAUSED_BY_FLOW_CONTROL'})"
+            )
+        next_seq = self._next_seq
+        self._next_seq += 1
         params: list[tuple[str, Any]] = [
             ("symbol", command.symbol),
             ("side", command.side.upper()),
             ("type", command.order_type.upper()),
             ("quantity", command.quantity),
+            ("seq", next_seq),
+            ("lastSeenTickId", max(0, self._latest_seen_tick_id)),
         ]
         if command.price is not None:
             params.append(("price", command.price))
@@ -316,24 +331,73 @@ class ExchangeSimulatorAdapter:
 
         event = str(payload.get("event", ""))
         data = payload.get("data")
+        if event == "session_snapshot" and isinstance(data, dict):
+            snapshot_tick = int(data.get("currentTickId", 0) or 0)
+            self._latest_seen_tick_id = max(self._latest_seen_tick_id, snapshot_tick)
+            snapshot_speed = data.get("speed")
+            if snapshot_speed is not None:
+                try:
+                    self._session_speed = float(snapshot_speed)
+                except (TypeError, ValueError):
+                    self._session_speed = self._session_speed
+            self._flow_state = "NORMAL"
+            self._flow_paused = False
+            self._flow_reason = None
+            self._controller_data_state = None
+            return None
+
+        if event == "session_state" and isinstance(data, dict):
+            state = str(data.get("state", "")).strip().upper() or "NORMAL"
+            self._flow_state = state
+            self._flow_reason = str(data.get("reason", "")).strip() or None
+            self._flow_paused = state == "PAUSED_BY_FLOW_CONTROL"
+            new_speed = data.get("newSpeed")
+            if new_speed is not None:
+                try:
+                    self._session_speed = float(new_speed)
+                except (TypeError, ValueError):
+                    pass
+            return None
+
+        if event == "flow_metrics" and isinstance(data, dict):
+            self._controller_data_state = str(
+                data.get("controllerDataState", "INSUFFICIENT_DATA")
+            ).strip() or "INSUFFICIENT_DATA"
+            return None
+
         if event not in {"kline", "aggTrade"} or not isinstance(data, dict):
             return None
 
         if event == "kline":
             symbol = str(data.get("symbol", ""))
             close_time = int(data.get("closeTime", 0))
+            tick_id = int(data.get("tickId", 0) or 0)
+            self._latest_seen_tick_id = max(self._latest_seen_tick_id, tick_id)
             return MarketEvent(
                 kind=EventKind.KLINE,
                 symbol=symbol,
                 event_time_ms=close_time,
                 payload=data,
+                tick_id=tick_id or None,
             )
 
         symbol = str(data.get("symbol", ""))
         trade_time = int(data.get("tradeTime", 0))
+        tick_id = int(data.get("tickId", 0) or 0)
+        self._latest_seen_tick_id = max(self._latest_seen_tick_id, tick_id)
         return MarketEvent(
             kind=EventKind.AGG_TRADE,
             symbol=symbol,
             event_time_ms=trade_time,
             payload=data,
+            tick_id=tick_id or None,
         )
+
+    def flow_control_snapshot(self) -> dict[str, Any]:
+        return {
+            "state": self._flow_state,
+            "reason": self._flow_reason,
+            "paused": self._flow_paused,
+            "speed": self._session_speed,
+            "controllerDataState": self._controller_data_state,
+        }

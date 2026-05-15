@@ -291,6 +291,7 @@ class RuntimeEngine:
                             continue
 
                         event = self.broker.parse_ws_payload(raw)
+                        self._sync_chronos_flow_snapshot()
                         if event is None:
                             continue
 
@@ -323,6 +324,45 @@ class RuntimeEngine:
                 reconnect_wait = min(self.cfg.ws_reconnect_max_seconds, reconnect_wait * 2.0)
             finally:
                 self.telemetry.set_connected(False)
+
+    def _sync_chronos_flow_snapshot(self) -> None:
+        getter = getattr(self.broker, "flow_control_snapshot", None)
+        if getter is None or not callable(getter):
+            return
+        try:
+            snapshot = getter()
+        except Exception:
+            return
+        if not isinstance(snapshot, dict):
+            return
+
+        state = str(snapshot.get("state", "")).strip().upper()
+        if state:
+            code_map = {
+                "NORMAL": 0.0,
+                "THROTTLED": 1.0,
+                "PAUSED_BY_FLOW_CONTROL": 2.0,
+                "RECOVERING": 3.0,
+            }
+            self.telemetry.set_gauge("pulse_chronos_flow_state_code", code_map.get(state, -1.0))
+            self.telemetry.set_label("chronos_flow_state", state.lower())
+
+        paused = bool(snapshot.get("paused", False))
+        self.telemetry.set_gauge("pulse_chronos_flow_paused", 1.0 if paused else 0.0)
+        reason = str(snapshot.get("reason", "")).strip() or "flow-control"
+        if paused:
+            self.telemetry.set_health("degraded", f"chronos flow paused: {reason}", ready=True)
+
+        speed = snapshot.get("speed")
+        if speed is not None:
+            try:
+                self.telemetry.set_gauge("pulse_chronos_session_speed", float(speed))
+            except (TypeError, ValueError):
+                pass
+
+        data_state = str(snapshot.get("controllerDataState", "")).strip().upper()
+        if data_state:
+            self.telemetry.set_label("chronos_flow_data_state", data_state.lower())
 
     async def _telemetry_sink_loop(self) -> None:
         sink = self.telemetry_sink

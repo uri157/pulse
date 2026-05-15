@@ -2,7 +2,7 @@
 
 **A lightweight, observable runtime for running trading bots reliably.**
 
-*by Chronos*
+*by Krono*
 
 ---
 
@@ -83,7 +83,7 @@ The strategy never deals with networking, retries, or execution details.
 Pulse is designed to work across multiple environments through adapters:
 
 * Real exchanges (e.g. Binance)
-* Simulators (e.g. Chronos Engine)
+* Simulators (e.g. Krono)
 * Custom data sources
 
 A strategy written for Pulse should run across environments without modification.
@@ -177,7 +177,7 @@ Pulse intentionally does **not** include:
 
 Pulse is designed to integrate with external systems such as:
 
-* Exchange simulators (e.g. Chronos Engine)
+* Exchange simulators (e.g. Krono)
 * Monitoring platforms (Prometheus, Grafana)
 * Custom dashboards
 * Deployment environments (Docker, VPS, cloud)
