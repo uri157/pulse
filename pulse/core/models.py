@@ -16,6 +16,7 @@ class MarketEvent:
     symbol: str
     event_time_ms: int
     payload: dict[str, Any]
+    tick_id: int | None = None
 
 
 @dataclass(slots=True)
