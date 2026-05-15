@@ -1,0 +1,49 @@
+{
+  "strategy_name": "ema_cross",
+  "strategy_paths": [
+    "/absolute/path/to/strategy/package/src"
+  ],
+  "credentials": {
+    "provider": "local_encrypted_file",
+    "venue": "chronos_simulator",
+    "save_to_keyring": true,
+    "passphrase_env": "PULSE_LAUNCHER_KEYRING_PASSPHRASE"
+  },
+  "run": {
+    "base_url": "http://localhost:3001",
+    "ws_url": "ws://localhost:3001",
+    "symbol": "BTCUSDT",
+    "stream_mode": "kline",
+    "interval": "1m",
+    "api_key": "replace-api-key",
+    "api_secret": "replace-api-secret",
+    "health_host": "127.0.0.1",
+    "health_port": 9109,
+    "queue_maxsize": 4096,
+    "queue_offer_timeout_seconds": 0.25,
+    "pending_poll_seconds": 1.0,
+    "recv_window_ms": 5000
+  },
+  "broker": {
+    "adapter": "chronos_simulator"
+  },
+  "chronos": {
+    "enabled": true,
+    "ingest_path": "/api/v1/live/telemetry",
+    "publish_interval_seconds": 2.0,
+    "timeout_seconds": 8.0
+  },
+  "logging": {
+    "enabled": false,
+    "directory": "./logs",
+    "file_name": "pulse-runtime.log",
+    "max_bytes": 10485760,
+    "backup_count": 8,
+    "level": "INFO"
+  },
+  "strategy": {
+    "fast_period": 40,
+    "slow_period": 200,
+    "quantity": 0.001
+  }
+}
