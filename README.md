@@ -1,29 +1,37 @@
 # Pulse
 
-Pulse is a lightweight runtime for running trading strategies behind a stable
-execution boundary.
+Pulse is a lightweight, observable runtime for executing trading strategies behind
+a stable execution boundary.
 
-The current v1 runtime focuses on Chronos simulator workflows. It
-handles market-data streaming, signed REST calls, strategy dispatch, health
-checks, metrics, and optional Chronos telemetry publishing. Strategies stay
-small: they receive market events and return decisions.
+By isolating strategy logic from infrastructure plumbing, Pulse keeps strategies
+small and focused on receiving market events and returning trading decisions.
 
-## Current Scope
+## Architecture & Scope
+
+Pulse v1 is purposely scoped to support **Krono** simulator workflows. It handles
+market-data streaming, signed REST calls, strategy dispatch, health checks,
+metrics, and optional Krono telemetry publishing.
 
 Pulse currently ships with:
 
 - One broker adapter: `chronos_simulator`.
 - Two built-in strategies: `ema_cross` and `buy_and_hold`.
-- External strategy loading with `strategy_name="<module>:<factory_or_class>"`
-  and explicit `strategy_paths`.
+- External strategy loading with `strategy_name="<module>:<factory_or_class>"` and
+  explicit `strategy_paths`.
 - Health endpoints on `127.0.0.1:9109` by default.
 - Prometheus-style runtime metrics.
 - Optional file logging.
-- Optional Chronos telemetry publishing to `/api/v1/live/telemetry`.
+- Optional Krono telemetry publishing through the current `chronos.*` config
+  fields to `/api/v1/live/telemetry`.
 
-Pulse is designed around adapter boundaries, but this repository does not yet
-include production exchange adapters, a backtesting engine, a dashboard, a
-portfolio system, or an indicator framework.
+The user-facing product is Krono. Some code and config identifiers still use
+`chronos` names for compatibility, including `chronos_simulator`,
+`chronos.enabled`, and `--chronos-enabled`.
+
+*Note: Pulse is strictly designed around adapter boundaries. This repository
+focuses solely on the execution runtime and does not yet include production
+exchange adapters, a backtesting engine, a dashboard, a portfolio system, or an
+indicator framework.*
 
 ## Install
 
@@ -63,39 +71,41 @@ cp config.example.json config.local.json
 python -m pulse run --config config.local.json
 ```
 
-For full runtime options and config notes, see
-[docs/runtime-v1.md](docs/runtime-v1.md).
+For full runtime options and config notes, see [docs/runtime-v1.md](docs/runtime-v1.md).
 
 ## Runtime Contract
 
-Pulse keeps strategy code separate from infrastructure:
+Pulse keeps strategy code strictly separate from infrastructure:
 
-```text
-Chronos / Simulator
-        |
-       Pulse
-        |
-     Strategy
-        |
-       Pulse
-        |
-Chronos / Simulator
+```mermaid
+flowchart TD
+    Simulator["Krono Simulator<br/>(Market Data & Execution)"]
+    PulseAdapter["Pulse Runtime Adapter<br/>(Networking, Retries & Telemetry)"]
+    Strategy["Strategy Logic<br/>(Decisions & Signals)"]
+
+    Simulator <==>|Raw WebSockets & Signed REST| PulseAdapter
+    PulseAdapter <==>|Clean Market Events & Trading Decisions| Strategy
+
+    classDef default fill:#111113,stroke:#3f3f46,stroke-width:1px,color:#e4e4e7;
+    classDef highlight fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#f8fafc;
+
+    class PulseAdapter highlight;
 ```
 
 The runtime owns networking, retries, order submission, telemetry, and health
-reporting. Strategies implement the decision logic and can be built in or loaded
-from explicit import paths.
+reporting. Strategies only implement the decision logic and can be built in or
+loaded from explicit import paths.
 
 ## Observability
 
-Pulse exposes:
+Pulse treats bot health as a first-class citizen, exposing:
 
-- `GET /healthz`
-- `GET /readyz`
-- `GET /metrics`
+* `GET /healthz`
+* `GET /readyz`
+* `GET /metrics`
 
-The metrics endpoint remains available whether Chronos telemetry publishing is
-enabled or disabled.
+The metrics endpoint remains fully available whether Krono telemetry publishing
+is enabled or disabled.
 
 ## Status
 
