@@ -1,8 +1,6 @@
 {
   "strategy_name": "ema_cross",
-  "strategy_paths": [
-    "/absolute/path/to/strategy/package/src"
-  ],
+  "strategy_paths": [],
   "credentials": {
     "provider": "local_encrypted_file",
     "venue": "chronos_simulator",

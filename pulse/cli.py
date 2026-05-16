@@ -410,7 +410,7 @@ async def _adapters_command(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pulse",
-        description="Pulse runtime for exchange-simulator",
+        description="Pulse runtime for Chronos simulator",
     )
     parser.add_argument("--verbose", action="store_true", help="enable debug logs")
 

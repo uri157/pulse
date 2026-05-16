@@ -1,214 +1,103 @@
 # Pulse
 
-**A lightweight, observable runtime for running trading bots reliably.**
+Pulse is a lightweight runtime for running trading strategies behind a stable
+execution boundary.
 
-*by Krono*
+The current v1 runtime focuses on Chronos simulator workflows. It
+handles market-data streaming, signed REST calls, strategy dispatch, health
+checks, metrics, and optional Chronos telemetry publishing. Strategies stay
+small: they receive market events and return decisions.
 
----
+## Current Scope
 
-## 🧠 Overview
+Pulse currently ships with:
 
-Pulse is an open-source runtime designed to execute trading strategies in a safe, consistent, and observable environment.
+- One broker adapter: `chronos_simulator`.
+- Two built-in strategies: `ema_cross` and `buy_and_hold`.
+- External strategy loading with `strategy_name="<module>:<factory_or_class>"`
+  and explicit `strategy_paths`.
+- Health endpoints on `127.0.0.1:9109` by default.
+- Prometheus-style runtime metrics.
+- Optional file logging.
+- Optional Chronos telemetry publishing to `/api/v1/live/telemetry`.
 
-Instead of building bots that directly handle WebSocket connections, retries, order execution, and failure scenarios, Pulse provides a clean separation:
+Pulse is designed around adapter boundaries, but this repository does not yet
+include production exchange adapters, a backtesting engine, a dashboard, a
+portfolio system, or an indicator framework.
 
-* **You write the strategy**
-* **Pulse handles the infrastructure**
+## Install
 
-This allows you to focus entirely on trading logic, while Pulse ensures stability, execution correctness, and system health.
-
----
-
-## 🎯 Mission
-
-To provide a **portable and transparent execution runtime** that enables developers to:
-
-* Run trading bots consistently across environments
-* Move seamlessly between simulation and real exchanges
-* Monitor bot health in real time
-* Avoid rebuilding infrastructure for every strategy
-
----
-
-## 🚀 Why Pulse?
-
-Most trading bots mix two very different concerns:
-
-* Strategy logic (signals, indicators, decisions)
-* Infrastructure (connections, retries, execution, monitoring)
-
-This leads to fragile systems that are hard to trust and difficult to scale.
-
-Pulse introduces a strict boundary:
-
-> **Events in → Decisions out**
-
-Pulse takes care of:
-
-* Exchange connectivity (WebSocket / REST)
-* Reconnection and retry logic
-* Order execution and normalization
-* Event scheduling and delivery
-* Health monitoring and metrics
-* Logging and traceability
-
-Your strategy only needs to:
-
-* Receive events
-* Maintain internal state
-* Return trading decisions
-
----
-
-## 🧩 Architecture
-
-```text
-Exchange / Simulator
-        ↓
-       Pulse
-        ↓
-     Strategy
-        ↓
-       Pulse
-        ↓
-Exchange / Simulator
+```bash
+cd /path/to/pulse
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-The strategy never deals with networking, retries, or execution details.
+## Quick Start
 
----
+List built-in strategies:
 
-## 🔌 Exchange-Agnostic
+```bash
+python -m pulse strategies
+```
 
-Pulse is designed to work across multiple environments through adapters:
+List broker adapters:
 
-* Real exchanges (e.g. Binance)
-* Simulators (e.g. Krono)
-* Custom data sources
+```bash
+python -m pulse adapters
+```
 
-A strategy written for Pulse should run across environments without modification.
+Create simulator credentials:
 
----
+```bash
+python -m pulse bootstrap-bot \
+  --base-url http://localhost:3001 \
+  --label pulse-ema-01
+```
 
-## 📊 Observability First
+Copy the example config, fill in credentials, and run:
 
-Pulse treats **bot health as a first-class concern**.
+```bash
+cp config.example.json config.local.json
+python -m pulse run --config config.local.json
+```
 
-Out of the box, it exposes:
+For full runtime options and config notes, see
+[docs/runtime-v1.md](docs/runtime-v1.md).
 
-* Processing latency
-* Event throughput
-* Queue/backlog size
-* Error rates
-* Connection status
-* Last event time
+## Runtime Contract
 
-This allows you to detect:
+Pulse keeps strategy code separate from infrastructure:
 
-* Overloaded bots
-* Dead connections
-* Silent failures
-* Performance degradation
+```text
+Chronos / Simulator
+        |
+       Pulse
+        |
+     Strategy
+        |
+       Pulse
+        |
+Chronos / Simulator
+```
 
-Pulse exposes metrics via standard endpoints, making it easy to integrate with Prometheus, Grafana, or custom dashboards.
+The runtime owns networking, retries, order submission, telemetry, and health
+reporting. Strategies implement the decision logic and can be built in or loaded
+from explicit import paths.
 
----
+## Observability
 
-## 🛡️ Built-in Guardrails
+Pulse exposes:
 
-Pulse includes basic safety mechanisms such as:
+- `GET /healthz`
+- `GET /readyz`
+- `GET /metrics`
 
-* Detecting backlog growth
-* Identifying stale connections
-* Preventing execution under degraded conditions
+The metrics endpoint remains available whether Chronos telemetry publishing is
+enabled or disabled.
 
-These safeguards help avoid running strategies blindly under unstable conditions.
+## Status
 
----
-
-## 🧠 Design Principles
-
-* **Separation of concerns**
-  Strategy and infrastructure are strictly separated.
-
-* **Minimal contract**
-  Strategies receive events and return decisions—nothing more.
-
-* **Transparency**
-  Fully observable and auditable execution.
-
-* **Portability**
-  Same strategy across simulation and production.
-
-* **Extensibility**
-  Adapters and integrations without modifying the core.
-
----
-
-## 🧪 Typical Use Cases
-
-* Running trading bots in production
-* Testing strategies against simulated environments
-* Monitoring bot health and performance
-* Comparing behavior across market conditions
-* Building higher-level orchestration systems
-
----
-
-## 📦 Project Scope (v1)
-
-Pulse focuses on doing a few things well:
-
-* Executing strategies reliably
-* Managing exchange communication
-* Providing health and performance visibility
-* Offering a clean and stable strategy interface
-
-Pulse intentionally does **not** include:
-
-* Backtesting engines
-* Complex UI dashboards
-* Strategy frameworks or indicator libraries
-* Portfolio management systems
-
----
-
-## 🌐 Ecosystem
-
-Pulse is designed to integrate with external systems such as:
-
-* Exchange simulators (e.g. Krono)
-* Monitoring platforms (Prometheus, Grafana)
-* Custom dashboards
-* Deployment environments (Docker, VPS, cloud)
-
-Pulse can be used standalone or as part of a larger trading infrastructure.
-
----
-
-## 🤝 Open Source
-
-Pulse is open source by design.
-
-We believe:
-
-* Transparency builds trust
-* Developers need control over execution environments
-* Flexibility is essential in trading systems
-
-Pulse provides a stable core with clear extension points, allowing customization without modifying internal logic.
-
----
-
-## 🚧 Status
-
-Early stage.
-The current focus is defining a solid core architecture and a minimal, stable contract between runtime and strategy.
-
----
-
-## 📌 Philosophy
-
-> **You focus on trading decisions. Pulse handles everything else.**
-
----
+Early v1. The public contract is the runtime config, broker adapter interface,
+strategy interface, and CLI documented in `docs/runtime-v1.md`.

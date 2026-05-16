@@ -1,9 +1,9 @@
-# Pulse Runtime v1 (exchange-simulator)
+# Pulse Runtime v1 (Chronos simulator)
 
 ## Install
 
 ```bash
-cd /home/dev/Developments/pulse-project/pulse
+cd /path/to/pulse
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -48,7 +48,6 @@ python -m pulse run \
   --api-secret <API_SECRET> \
   --broker-adapter chronos_simulator \
   --strategy-name ema_cross \
-  --strategy-path /absolute/path/to/strategy/package/src \
   --strategy-param fast_period=40 \
   --strategy-param slow_period=200 \
   --strategy-param quantity=0.001 \
@@ -57,6 +56,9 @@ python -m pulse run \
   --chronos-enabled \
   --chronos-ingest-path /api/v1/live/telemetry
 ```
+
+Use `--strategy-path /absolute/path/to/strategy/package/src` only when
+`--strategy-name` references an external `<module>:<factory_or_class>`.
 
 ### List available built-in strategies
 
@@ -89,7 +91,7 @@ curl -s http://127.0.0.1:9109/metrics | head -n 60
 
 ## Notes
 
-- v1 targets `exchange-simulator` first.
+- v1 ships the `chronos_simulator` broker adapter.
 - Trading calls are signed against `/api/v3/*` using `X-MBX-APIKEY`.
 - WS source is `/ws?...` and is authenticated with `X-MBX-APIKEY` + signed query.
 - Session routing on `run` is automatic via API key binding in Chronos (no `run.session_id` input in Pulse runtime).
@@ -101,3 +103,4 @@ curl -s http://127.0.0.1:9109/metrics | head -n 60
 - Legacy `platform.*` config and `--platform-*` flags remain accepted as aliases.
 - `strategy_name` accepts built-ins (`ema_cross`, `buy_and_hold`) or external `<module>:<factory_or_class>`.
 - Use `strategy_paths` in config (or `--strategy-path` flags) so Pulse can import external strategy code from explicit directories.
+- Built-in strategies do not require `strategy_paths`.
