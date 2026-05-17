@@ -6,7 +6,7 @@ By isolating strategy logic from infrastructure plumbing, Pulse keeps strategies
 
 ## Architecture & Scope
 
-Pulse v1 is purposely scoped to support **Krono** simulator workflows. It handles market-data streaming, signed REST calls, strategy dispatch, health checks, metrics, and optional Krono telemetry publishing.
+Pulse v1 is purposely scoped to support **[Krono](https://github.com/uri157/krono)** simulator workflows. It handles market-data streaming, signed REST calls, strategy dispatch, health checks, metrics, and optional [Krono](https://github.com/uri157/krono) telemetry publishing.
 
 Pulse currently ships with:
 
@@ -16,11 +16,11 @@ Pulse currently ships with:
 - Health endpoints on `127.0.0.1:9109` by default.
 - Prometheus-style runtime metrics.
 - Optional file logging.
-- Optional Krono telemetry publishing through the current `chronos.*` config fields to `/api/v1/live/telemetry`.
+- Optional [Krono](https://github.com/uri157/krono) telemetry publishing through the current `chronos.*` config fields to `/api/v1/live/telemetry`.
 
-The user-facing product is Krono. Some code and config identifiers still use `chronos` names for compatibility, including `chronos_simulator`, `chronos.enabled`, and `--chronos-enabled`.
+The user-facing product is [Krono](https://github.com/uri157/krono). Some code and config identifiers still use `chronos` names for compatibility, including `chronos_simulator`, `chronos.enabled`, and `--chronos-enabled`.
 
-*Note: Pulse is strictly designed around adapter boundaries. This repository focuses solely on the execution runtime and does not yet include production exchange adapters, a backtesting engine, a dashboard, a portfolio system, or an indicator framework.*
+*Note: Pulse is strictly designed around adapter boundaries. This repository focuses solely on the execution runtime and does not yet include production exchange adapters.*
 
 ## Runtime Contract
 
@@ -54,7 +54,7 @@ Pulse treats bot health as a first-class citizen, exposing:
 * `GET /readyz`
 * `GET /metrics`
 
-The metrics endpoint remains fully available whether Krono telemetry publishing is enabled or disabled.
+The metrics endpoint remains fully available whether [Krono](https://github.com/uri157/krono) telemetry publishing is enabled or disabled.
 
 ## Terminal Orchestration: Pulse Launcher
 
