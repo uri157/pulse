@@ -28,8 +28,8 @@ Pulse keeps strategy code strictly separate from infrastructure:
 
 ```mermaid
 flowchart TD
-    Simulator["Krono Simulator<br/>(Market Data & Execution)"]
-    Exchange["eg. Binance"]
+    Simulator["Krono Adapter<br/>(Market Data & Execution)"]
+    Exchange["Exchange Adapter<br/>(Market Data & Execution)<br/>(eg binance, bybit, etc.)"]
     PulseAdapter["Pulse Runtime Adapter<br/>(Networking, Retries & Telemetry)"]
     Strategy["Strategy Logic<br/>(Decisions & Signals)"]
 
@@ -60,7 +60,7 @@ The metrics endpoint remains fully available whether Krono telemetry publishing 
 
 While Pulse acts as the core execution boundary, managing raw JSON configurations, credentials, and subprocess execution manually can introduce operational friction.
 
-To solve this, the ecosystem includes **[Pulse Launcher](https://www.google.com/search?q=https://github.com/uri157/pulse-launcher)** *(update link if necessary)*, a Textual-based Terminal UI (TUI) designed for seamless orchestration across both local developer environments and remote servers.
+To solve this, the ecosystem includes **[Pulse Launcher](https://github.com/uri157/pulse-launcher)**, a Textual-based Terminal UI (TUI) designed for seamless orchestration across both local developer environments and remote servers.
 
 Because it runs entirely in the terminal, the Launcher is perfect for SSH sessions and headless servers. It operates strictly outside the engine and the runtime, acting as a developer and operator tool that:
 
@@ -69,50 +69,6 @@ Because it runs entirely in the terminal, the Launcher is perfect for SSH sessio
 * Resolves cryptographic secrets from a secure keyring (preventing plain-text credentials in config files).
 * Manages the Pulse runtime as a supervised subprocess.
 
-## Install
-
-```bash
-cd /path/to/pulse
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-```
-
-## Quick Start
-
-List built-in strategies:
-
-```bash
-python -m pulse strategies
-
-```
-
-List broker adapters:
-
-```bash
-python -m pulse adapters
-
-```
-
-Create simulator credentials:
-
-```bash
-python -m pulse bootstrap-bot \
-  --base-url http://localhost:3001 \
-  --label pulse-ema-01
-
-```
-
-Copy the example config, fill in credentials, and run:
-
-```bash
-cp config.example.json config.local.json
-python -m pulse run --config config.local.json
-
-```
-
-For full runtime options and config notes, see [docs/runtime-v1.md](https://www.google.com/search?q=docs/runtime-v1.md).
 
 ## Status
 
